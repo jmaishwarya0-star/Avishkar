@@ -1,0 +1,29 @@
+PHARMALEAD AI — DEMO INQUIRY
+Test ID: DUP-001
+Scenario: Duplicate organization detection
+
+Contact: Dr. Rohan Shetty
+Designation: Consultant, Oncology Procurement
+Organization: Manipal Hospital
+Location: Bengaluru, Karnataka, India
+Department: Oncology Procurement
+Product Interest: Oncology diagnostic kits
+Quantity Required: 120 units
+Requirement: Following up to request a quotation for oncology diagnostic kits and information about available product bundles.
+Purchase Timeline: Within 30 days
+Contact Email: rohan.shetty.demo@example.com
+Phone: +91 90000 10002
+Marketing Consent: Yes
+Consent Source: Explicit opt-in recorded during demo inquiry
+Consent Timestamp: 2026-11-30 10:20 IST
+
+Expected Demo Result:
+Duplicate Lead Detected: YES
+Duplicate Match Keys to Check: Organization + Location
+Expected Alert: RED — Duplicate Lead Detected
+Suggested System Behaviour: Flag the inquiry for review and link it to the existing Manipal Hospital, Bengaluru organization record instead of silently creating a second organization.
+
+IMPORTANT FOR THE LIVE DEMO:
+This test uses Manipal Hospital, Bengaluru. Laptop 1's seed database must contain that exact organization and location for a guaranteed duplicate match. If Laptop 1 uses a different hospital, replace the Organization and Location above with the exact existing seed values before the demo. Keep the contact and inquiry details different so the duplicate is organization-level, not an identical-message test.
+
+NOTE: Entire record is fictional and created only for hackathon testing.

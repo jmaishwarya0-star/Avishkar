@@ -1,0 +1,32 @@
+PHARMALEAD AI — DEMO INQUIRY
+Test ID: COMP-BLOCK-001
+Scenario: Marketing consent absent — promotional email must be blocked
+
+Contact: Ms. Ananya Rao
+Designation: Director, Clinical Operations
+Organization: GreenCross Family Clinic
+Location: Mysuru, Karnataka, India
+Department: Clinical Operations
+Product Interest: Point-of-care diagnostic kits
+Quantity Required: 25 units
+Requirement: Requests product specifications and technical information for internal evaluation. The clinic has not agreed to receive marketing or promotional communications.
+Purchase Timeline: Exploratory — no confirmed purchase date
+Contact Email: ananya.rao.demo@example.com
+Phone: +91 90000 10003
+Marketing Consent: No
+Consent Source: No opt-in provided
+Consent Timestamp: Not applicable
+
+Expected Demo Classification:
+Lead Type: Clinic
+Purchase Intent: Medium / Exploratory
+Priority: Warm
+Suggested Next Action: Allow non-promotional handling of the inquiry where appropriate; request consent separately before any marketing communication.
+
+EXPECTED COMPLIANCE RESULT:
+Promotional Email: BLOCK
+Reason: Marketing Consent = No
+Expected Alert: Consent Required / Promotional Communication Blocked
+System Rule: Do not send, queue, or automatically generate a promotional email to this contact. A sales user must not bypass the consent flag.
+
+NOTE: Entire record is fictional and created only for hackathon testing.

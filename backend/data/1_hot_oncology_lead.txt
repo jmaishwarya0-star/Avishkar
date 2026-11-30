@@ -1,0 +1,27 @@
+PHARMALEAD AI — DEMO INQUIRY
+Test ID: HOT-ONC-001
+Scenario: High-intent hospital inquiry
+
+Contact: Dr. Meera Nair
+Designation: Chief Oncologist
+Organization: Manipal Hospital
+Location: Bengaluru, Karnataka, India
+Department: Oncology
+Product Interest: Targeted oncology diagnostic kits
+Quantity Required: 400 units
+Requirement: Requesting an urgent quotation and product demonstration. Please share product specifications, bulk pricing, and the earliest available demo slot.
+Purchase Timeline: Urgent — within 2 weeks
+Contact Email: meera.nair.demo@example.com
+Phone: +91 90000 10001
+Marketing Consent: Yes
+Consent Source: Explicit opt-in recorded during demo inquiry
+Consent Timestamp: 2026-11-30 10:15 IST
+
+Expected Demo Classification:
+Lead Type: Hospital
+Purchase Intent: High
+Priority: Hot
+Suggested Next Action: Assign to oncology sales representative; prepare quotation and schedule product demo.
+Compliance: Promotional follow-up permitted for this demo record because consent is Yes.
+
+NOTE: Entire record is fictional and created only for hackathon testing.

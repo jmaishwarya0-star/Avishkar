@@ -8,10 +8,17 @@ export type LeadChannel =
   | 'Field Rep Note';
 
 export interface ScoreBreakdownItem {
-  category: string;
-  score: number;
-  max_score: number;
-  explanation: string;
+  category?: string;
+  factor?: string;
+  criterion?: string;
+  label?: string;
+  score?: number;
+  points?: number;
+  value?: number;
+  max_score?: number;
+  max_points?: number;
+  explanation?: string;
+  description?: string;
 }
 
 export interface AssignedRep {

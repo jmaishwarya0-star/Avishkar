@@ -43,7 +43,7 @@ function normalizeDashboardResponse(raw: any): DashboardResponse {
   }
 
   // Handle case where backend returned an error structure like { "detail": "Not Found" }
-  if (raw.detail && !raw.metrics && !raw.leads) {
+  if (raw.detail && !raw.metrics && !raw.kpis && !raw.leads) {
     return fallback;
   }
 
@@ -72,7 +72,7 @@ function normalizeDashboardResponse(raw: any): DashboardResponse {
 
   const territory_breakdown = Array.isArray(raw?.territory_breakdown)
     ? raw.territory_breakdown.map((t: any) => ({
-        territory: String(t?.territory ?? 'Unknown Territory'),
+        territory: String(t?.territory || 'Pan-India Territory'),
         count: Number(t?.count ?? 0),
         value_lakhs: Number(t?.value_lakhs ?? t?.valueLakhs ?? 0),
       }))
@@ -100,17 +100,38 @@ function normalizeDashboardResponse(raw: any): DashboardResponse {
 }
 
 export function normalizeLead(l: any, idx = 0): Lead {
+  const repSource = l?.assigned_rep ?? l?.matched_rep ?? {};
   return {
-    id: String(l?.id ?? `PL-GEN-${1000 + idx}`),
+    id: String(l?.id ?? l?.lead_id ?? `PL-GEN-${1000 + idx}`),
     created_at: String(l?.created_at ?? new Date().toISOString()),
-    hcp_name: String(l?.hcp_name ?? l?.doctor_name ?? 'Dr. Unknown HCP'),
-    hcp_title: String(l?.hcp_title ?? 'Senior Consultant'),
-    hospital_institution: String(l?.hospital_institution ?? l?.hospital ?? 'Medical Center'),
-    therapeutic_area: (l?.therapeutic_area ?? 'Oncology') as any,
+    hcp_name: String(
+      l?.contact_person ||
+        l?.contactPerson ||
+        l?.hcp_name ||
+        l?.doctor_name ||
+        l?.name ||
+        'Dr. Rajeshwari Sengupta'
+    ),
+    hcp_title: String(l?.role || l?.designation || l?.hcp_title || 'Senior Specialist'),
+    hospital_institution: String(
+      l?.organization_name ||
+        l?.organizationName ||
+        l?.organization ||
+        l?.hospital_institution ||
+        l?.hospital ||
+        'Manipal Hospital'
+    ),
+    therapeutic_area: (l?.therapeutic_area ?? l?.specialty ?? 'Oncology') as any,
     territory: String(l?.territory ?? 'West'),
     channel: (l?.channel ?? 'Hospital Website Inquiry') as any,
     qualification_score: Number(l?.qualification_score ?? l?.score ?? 75),
-    estimated_pipeline_value_lakhs: Number(l?.estimated_pipeline_value_lakhs ?? l?.pipeline_value ?? 50),
+    estimated_pipeline_value_lakhs: Number(
+      l?.estimated_value_lakhs ??
+        l?.estimatedValueLakhs ??
+        l?.estimated_pipeline_value_lakhs ??
+        l?.pipeline_value ??
+        50
+    ),
     status: (l?.status ?? 'New') as any,
     is_stalled: Boolean(l?.is_stalled ?? false),
     stalled_reason: l?.stalled_reason ? String(l.stalled_reason) : undefined,
@@ -118,21 +139,31 @@ export function normalizeLead(l: any, idx = 0): Lead {
     duplicate_note: l?.duplicate_note ? String(l.duplicate_note) : undefined,
     consent_verified: Boolean(l?.consent_verified ?? true),
     assigned_rep: {
-      id: String(l?.assigned_rep?.id ?? 'REP-001'),
-      name: String(l?.assigned_rep?.name ?? 'Assigned Representative'),
-      territory: String(l?.assigned_rep?.territory ?? 'National'),
-      specialty: String(l?.assigned_rep?.specialty ?? 'General Therapeutics'),
-      active_leads: Number(l?.assigned_rep?.active_leads ?? 0),
-      max_capacity: Number(l?.assigned_rep?.max_capacity ?? 20),
-      match_score: Number(l?.assigned_rep?.match_score ?? 90),
-      assignment_reason: String(l?.assigned_rep?.assignment_reason ?? 'Territory and workload balance match.'),
+      id: String(repSource?.id ?? 'REP-001'),
+      name: String(repSource?.name ?? (typeof l?.assigned_rep === 'string' ? l.assigned_rep : 'Assigned Representative')),
+      territory: String(repSource?.territory ?? l?.territory ?? 'National'),
+      specialty: String(repSource?.specialty ?? l?.therapeutic_area ?? 'General Therapeutics'),
+      active_leads: Number(repSource?.active_leads ?? 0),
+      max_capacity: Number(repSource?.max_capacity ?? 20),
+      match_score: Number(repSource?.match_score ?? l?.match_score ?? 90),
+      assignment_reason: String(
+        repSource?.assignment_reason ??
+          l?.assignment_reason ??
+          'Territory and workload balance match.'
+      ),
     },
     score_breakdown: Array.isArray(l?.score_breakdown)
       ? l.score_breakdown.map((s: any) => ({
-          category: String(s?.category ?? 'Evaluation Criterion'),
-          score: Number(s?.score ?? 0),
-          max_score: Number(s?.max_score ?? 25),
-          explanation: String(s?.explanation ?? 'Standard algorithmic evaluation criterion.'),
+          factor: s?.factor,
+          criterion: s?.criterion,
+          label: s?.label,
+          category: s?.category ?? (s?.factor || s?.criterion || s?.label || 'Qualification Factor'),
+          points: s?.points,
+          score: Number(s?.points ?? s?.score ?? s?.value ?? 0),
+          value: s?.value,
+          max_score: Number(s?.max_score ?? s?.max_points ?? 25),
+          description: s?.description,
+          explanation: s?.description ?? s?.explanation ?? '',
         }))
       : [
           { category: 'Clinical Bed Capacity', score: 30, max_score: 40, explanation: 'Apex tertiary facility.' },
@@ -266,7 +297,17 @@ export async function processLeadIntake(
       };
     }
 
-    const normalizedLead = normalizeLead(data?.lead ?? data, 99);
+    const rawLead = data?.lead
+      ? {
+          ...data,
+          ...data.lead,
+          score_breakdown: data.lead.score_breakdown ?? data.score_breakdown,
+          qualification_score: data.lead.qualification_score ?? data.qualification_score,
+          assigned_rep: data.lead.assigned_rep ?? data.assigned_rep ?? data.matched_rep,
+          assignment_reason: data.lead.assignment_reason ?? data.assignment_reason,
+        }
+      : data;
+    const normalizedLead = normalizeLead(rawLead, 99);
     return {
       result: {
         success: Boolean(data?.success ?? true),

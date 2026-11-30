@@ -366,21 +366,30 @@ export const CopilotDrawer: React.FC<CopilotDrawerProps> = ({
                 </div>
 
                 <div className="space-y-4">
-                  {scoreBreakdown.map((item, idx) => (
-                    <div key={idx} className="space-y-1 pb-3 border-b border-slate-100 last:border-0 last:pb-0">
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="font-semibold text-slate-800">{item.category}</span>
-                        <span className="font-mono font-bold text-slate-700">{item.score} / {item.max_score}</span>
+                  {scoreBreakdown.map((item, idx) => {
+                    const factorTitle = item.factor || item.criterion || item.label || item.category || 'Qualification Factor';
+                    const factorPoints = item.points ?? item.score ?? item.value ?? 0;
+                    const maxPoints = item.max_score ?? item.max_points ?? 25;
+                    const subtitle = item.description || item.explanation;
+
+                    return (
+                      <div key={idx} className="space-y-1 pb-3 border-b border-slate-100 last:border-0 last:pb-0">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-semibold text-slate-800">{factorTitle}</span>
+                          <span className="font-mono font-bold text-slate-700">{factorPoints} / {maxPoints}</span>
+                        </div>
+                        <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
+                          <div
+                            className="h-full bg-teal-700 rounded-full"
+                            style={{ width: `${Math.min(100, Math.max(0, (factorPoints / Math.max(1, maxPoints)) * 100))}%` }}
+                          />
+                        </div>
+                        {subtitle && (
+                          <p className="text-[11px] text-slate-500 leading-snug">{subtitle}</p>
+                        )}
                       </div>
-                      <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
-                        <div
-                          className="h-full bg-teal-700 rounded-full"
-                          style={{ width: `${Math.min(100, (item.score / Math.max(1, item.max_score)) * 100)}%` }}
-                        />
-                      </div>
-                      <p className="text-[11px] text-slate-500 leading-snug">{item.explanation}</p>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
 

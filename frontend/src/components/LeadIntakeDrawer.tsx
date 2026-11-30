@@ -241,8 +241,8 @@ Inquiry: Requesting hospital pricing list and drug monograph for oncology clinic
 
             <button
               type="submit"
-              disabled={isSubmitting}
-              className="w-full py-2.5 px-4 rounded-lg bg-teal-800 hover:bg-teal-900 disabled:bg-slate-300 text-white text-xs font-semibold tracking-wide flex items-center justify-center gap-2 shadow-sm transition-all"
+              disabled={isSubmitting || (!rawText.trim() && !selectedFile)}
+              className="w-full py-2.5 px-4 rounded-lg bg-teal-800 hover:bg-teal-900 disabled:bg-slate-300 disabled:text-slate-500 disabled:cursor-not-allowed text-white text-xs font-semibold tracking-wide flex items-center justify-center gap-2 shadow-sm transition-all"
             >
               {isSubmitting ? (
                 <>
@@ -345,23 +345,32 @@ Inquiry: Requesting hospital pricing list and drug monograph for oncology clinic
 
                 {/* Breakdown Bars */}
                 <div className="space-y-2 pt-2 border-t border-slate-100">
-                  {scoreBreakdown.map((item, idx) => (
-                    <div key={idx} className="space-y-1">
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="font-medium text-slate-700 truncate">{item.category}</span>
-                        <span className="font-mono text-slate-600 text-[11px] font-semibold">
-                          {item.score} / {item.max_score} pts
-                        </span>
+                  {scoreBreakdown.map((item, idx) => {
+                    const factorTitle = item.factor || item.criterion || item.label || item.category || 'Qualification Factor';
+                    const factorPoints = item.points ?? item.score ?? item.value ?? 0;
+                    const maxPoints = item.max_score ?? item.max_points ?? 25;
+                    const subtitle = item.description || item.explanation;
+
+                    return (
+                      <div key={idx} className="space-y-1">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-medium text-slate-700 truncate">{factorTitle}</span>
+                          <span className="font-mono text-slate-600 text-[11px] font-semibold">
+                            {factorPoints} / {maxPoints} pts
+                          </span>
+                        </div>
+                        <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
+                          <div
+                            className="h-full bg-teal-700 rounded-full"
+                            style={{ width: `${Math.min(100, Math.max(0, (factorPoints / Math.max(1, maxPoints)) * 100))}%` }}
+                          />
+                        </div>
+                        {subtitle && (
+                          <p className="text-[11px] text-slate-500 leading-snug">{subtitle}</p>
+                        )}
                       </div>
-                      <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
-                        <div
-                          className="h-full bg-teal-700 rounded-full"
-                          style={{ width: `${Math.min(100, (item.score / Math.max(1, item.max_score)) * 100)}%` }}
-                        />
-                      </div>
-                      <p className="text-[11px] text-slate-500 leading-snug">{item.explanation}</p>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
 

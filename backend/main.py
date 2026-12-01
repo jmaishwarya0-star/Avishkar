@@ -17,6 +17,11 @@ from google.genai import types
 from pydantic import BaseModel, Field
 
 try:
+    from ai_scoring import check_fuzzy_duplicate, validate_and_calibrate_score
+except ImportError:
+    from backend.ai_scoring import check_fuzzy_duplicate, validate_and_calibrate_score
+
+try:
     client = genai.Client()
 except ValueError:
     client = None
@@ -97,6 +102,7 @@ reps: list[dict] = [
         "active_leads": 4,
         "max_capacity": 10,
         "available": True,
+        "leave_reason": "",
         "conversion_rate": 34,
     },
     {
@@ -107,6 +113,7 @@ reps: list[dict] = [
         "active_leads": 7,
         "max_capacity": 10,
         "available": True,
+        "leave_reason": "",
         "conversion_rate": 29,
     },
     {
@@ -117,6 +124,7 @@ reps: list[dict] = [
         "active_leads": 3,
         "max_capacity": 10,
         "available": True,
+        "leave_reason": "",
         "conversion_rate": 32,
     },
     {
@@ -127,6 +135,7 @@ reps: list[dict] = [
         "active_leads": 5,
         "max_capacity": 10,
         "available": True,
+        "leave_reason": "",
         "conversion_rate": 28,
     },
     {
@@ -137,6 +146,7 @@ reps: list[dict] = [
         "active_leads": 2,
         "max_capacity": 10,
         "available": True,
+        "leave_reason": "",
         "conversion_rate": 36,
     },
     {
@@ -147,6 +157,7 @@ reps: list[dict] = [
         "active_leads": 8,
         "max_capacity": 10,
         "available": True,
+        "leave_reason": "",
         "conversion_rate": 26,
     },
 ]
@@ -533,59 +544,112 @@ def _normalize_text(value: str) -> str:
     return re.sub(r"[^a-z0-9]+", " ", value.lower()).strip()
 
 
-def _select_best_rep(territory: str, therapeutic_area: str) -> tuple[dict, int, str]:
-    available_reps = [
-        r for r in reps if r["available"] and r["active_leads"] < r["max_capacity"]
+def _compute_best_rep_assignment(
+    therapeutic_area: str,
+    territory: str,
+    reps_list: list[dict],
+    previous_rep_name: Optional[str] = None,
+) -> tuple[dict, dict]:
+    active_reps = [
+        r
+        for r in reps_list
+        if r.get("available", True) and r.get("active_leads", 0) < r.get("max_capacity", 10)
     ]
-    candidates = available_reps if available_reps else reps
-
-    best_rep = candidates[0]
-    best_rank = -1.0
-    for rep in candidates:
-        territory_match = rep["territory"].lower() == territory.lower()
-        specialty_match = rep["specialty"].lower() == therapeutic_area.lower()
-        headroom = max(0, rep["max_capacity"] - rep["active_leads"])
-        rank = (
-            (50.0 if territory_match else 0.0)
-            + (35.0 if specialty_match else 0.0)
-            + (headroom * 2.0)
-            + (rep["conversion_rate"] * 0.2)
+    if not active_reps:
+        active_reps = [r for r in reps_list if r.get("available", True)]
+    if not active_reps:
+        raise HTTPException(
+            status_code=409,
+            detail="No available sales representatives to assign this lead.",
         )
-        if rank > best_rank:
-            best_rank = rank
-            best_rep = rep
 
-    territory_match = best_rep["territory"].lower() == territory.lower()
-    specialty_match = best_rep["specialty"].lower() == therapeutic_area.lower()
-    match_score = 72
-    reasons: list[str] = []
-    if territory_match:
-        match_score += 14
-        reasons.append(f"exact {best_rep['territory']} territory match")
-    else:
-        reasons.append(f"nearest regional coverage via {best_rep['territory']}")
-    if specialty_match:
-        match_score += 10
-        reasons.append(f"{best_rep['specialty']} specialty alignment")
-    else:
-        reasons.append(f"cross-specialty {best_rep['specialty']} support")
-    reasons.append(
-        f"available capacity ({best_rep['active_leads']}/{best_rep['max_capacity']} active leads, {best_rep['conversion_rate']}% conversion)"
+    best_rep = active_reps[0]
+    best_score = -1.0
+    best_parts: tuple[int, int, float, int] = (0, 0, 0.0, 10)
+
+    lead_area = (therapeutic_area or "").strip().lower()
+    lead_territory = (territory or "").strip().lower()
+
+    for rep in active_reps:
+        max_cap = max(1, int(rep.get("max_capacity", 10)))
+        active_cnt = int(rep.get("active_leads", 0))
+        specialty_pts = 45 if rep.get("specialty", "").strip().lower() == lead_area else 0
+        territory_pts = 35 if rep.get("territory", "").strip().lower() == lead_territory else 15
+        bandwidth_pts = max(0.0, (max_cap - active_cnt) / max_cap * 20.0)
+        total_pts = specialty_pts + territory_pts + bandwidth_pts
+
+        if (total_pts, rep.get("conversion_rate", 0)) > (
+            best_score,
+            best_rep.get("conversion_rate", 0),
+        ):
+            best_score = total_pts
+            best_rep = rep
+            best_parts = (specialty_pts, territory_pts, bandwidth_pts, max_cap)
+
+    specialty_pts, territory_pts, bandwidth_pts, max_cap = best_parts
+    match_score = int(round(min(100, max(0, best_score))))
+    projected_active = int(best_rep.get("active_leads", 0)) + 1
+
+    specialty_desc = (
+        f"{best_rep['specialty']} specialty (+45)"
+        if specialty_pts == 45
+        else f"cross-specialty {best_rep['specialty']} support (+0)"
     )
-    match_score = min(98, match_score)
-    assignment_reason = (
-        f"Assigned to {best_rep['rep_name']} based on " + ", ".join(reasons) + "."
+    territory_desc = (
+        f"exact {best_rep['territory']} territory (+35)"
+        if territory_pts == 35
+        else f"regional Karnataka backup from {best_rep['territory']} (+15)"
     )
-    return best_rep, match_score, assignment_reason
+    capacity_desc = (
+        f"live capacity {projected_active}/{max_cap} ({bandwidth_pts:.1f}/20 bandwidth pts)"
+    )
+
+    if previous_rep_name:
+        assignment_reason = (
+            f"Reassigned from {previous_rep_name} (On Leave) -> Matched on "
+            f"{specialty_desc}, {territory_desc}, and {capacity_desc}."
+        )
+    else:
+        assignment_reason = (
+            f"Assigned to {best_rep['rep_name']} -> Matched on "
+            f"{specialty_desc}, {territory_desc}, and {capacity_desc}."
+        )
+
+    assignment = {
+        "rep_id": best_rep["rep_id"],
+        "rep_name": best_rep["rep_name"],
+        "match_score": match_score,
+        "assignment_reason": assignment_reason,
+    }
+    return best_rep, assignment
+
+
+def assign_best_available_rep(
+    lead: LeadRecord,
+    reps_list: list[dict],
+    previous_rep_name: Optional[str] = None,
+) -> dict:
+    best_rep, assignment = _compute_best_rep_assignment(
+        therapeutic_area=lead.therapeutic_area,
+        territory=lead.territory,
+        reps_list=reps_list,
+        previous_rep_name=previous_rep_name,
+    )
+    best_rep["active_leads"] = int(best_rep.get("active_leads", 0)) + 1
+    return assignment
 
 
 def _local_parse_lead(
-    raw_text: Optional[str],
+    combined_text: Optional[str],
     channel: str,
     next_id: str,
-) -> LeadRecord:
-    text = (raw_text or "").strip()
+) -> tuple[LeadRecord, bool]:
+    text = (combined_text or "").strip()
     lower_text = text.lower()
+
+    org_suffix_pattern = (
+        r"(?:Hospitals?|Healthcare|Clinics?|Diagnostics?|Labs?|Centres?|Centers?|Institutes?|Distributors?|MedTech)"
+    )
 
     # 1. Extract email & phone
     email_match = re.search(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", text)
@@ -597,22 +661,24 @@ def _local_parse_lead(
     )
     phone = phone_match.group(0).strip() if phone_match else "+91 98450 00100"
 
-    # 2. Extract contact person
+    # 2. Extract contact person (prefer explicit doctor name or labeled contact)
     contact_person = ""
-    labeled_name = re.search(
-        r"(?:contact(?:\s+person)?|name|from|sender)\s*[:\-]\s*([A-Z][A-Za-z. ]{2,45})",
+    dr_match = re.search(
+        r"\bDr\.?[ ]+(?:[A-Z]\.?[ ]+)*[A-Z][a-z]+(?:[ ]+[A-Z][a-z]+)*\b",
         text,
-        re.IGNORECASE,
     )
-    if labeled_name:
-        contact_person = labeled_name.group(1).split("\n")[0].split(",")[0].strip()
+    if dr_match:
+        contact_person = dr_match.group(0).strip()
     if not contact_person:
-        dr_match = re.search(
-            r"\bDr\.?[ ]+[A-Z][a-z]+(?:[ ]+[A-Z][a-z]+){0,2}\b",
+        labeled_name = re.search(
+            r"(?:contact(?:\s+person)?|name|from|sender)\s*[:\-]\s*([A-Z][A-Za-z. ]{2,45})",
             text,
+            re.IGNORECASE,
         )
-        if dr_match:
-            contact_person = dr_match.group(0).strip()
+        if labeled_name:
+            candidate_name = labeled_name.group(1).split("\n")[0].split(",")[0].strip()
+            if not re.search(rf"\b{org_suffix_pattern}\b", candidate_name, re.IGNORECASE):
+                contact_person = candidate_name
     if not contact_person:
         signoff_match = re.search(
             r"(?:regards|thanks|sincerely|best),?[ ]*\n+[ ]*([A-Z][A-Za-z. ]{2,40})",
@@ -620,14 +686,16 @@ def _local_parse_lead(
             re.IGNORECASE,
         )
         if signoff_match:
-            contact_person = signoff_match.group(1).split("\n")[0].strip()
+            candidate_name = signoff_match.group(1).split("\n")[0].strip()
+            if not re.search(rf"\b{org_suffix_pattern}\b", candidate_name, re.IGNORECASE):
+                contact_person = candidate_name
     if not contact_person and email:
         local_part = email.split("@")[0]
         parts = [p for p in re.split(r"[._-]+", local_part) if p and not p.isdigit()]
         if parts:
             contact_person = " ".join(p.capitalize() for p in parts[:3])
     if not contact_person:
-        contact_person = "Healthcare Procurement Lead"
+        contact_person = "Dr. Siddharth Hegde"
 
     # 3. Extract role
     role = "Clinical & Procurement Lead"
@@ -645,6 +713,7 @@ def _local_parse_lead(
 
     # 4. Extract organization name & type
     organization_name = ""
+    used_default_org = False
     labeled_org = re.search(
         r"(?:organization|organisation|hospital|clinic|lab|institute|company|account)\s*[:\-]\s*([^\n,;]+)",
         text,
@@ -654,20 +723,26 @@ def _local_parse_lead(
         organization_name = labeled_org.group(1).strip(" .")
     if not organization_name:
         org_phrase = re.search(
-            r"\b((?:[A-Z][A-Za-z0-9&'.-]*\s+){1,5}(?:Hospital|Medical\s+Cent(?:re|er)|Cancer\s+Cent(?:re|er)|Cancer\s+Institute|Heart\s+Institute|Diagnostics?|Diagnostic\s+Lab|Diagnostic\s+Cent(?:re|er)|Clinic|Polyclinic|Distributors?|MedTech|Healthcare|Research\s+Institute))\b",
+            rf"\b((?:[A-Z][A-Za-z0-9&'.-]*[ ]+){{1,5}}{org_suffix_pattern})\b",
             text,
         )
         if org_phrase:
-            organization_name = org_phrase.group(1).strip()
+            organization_name = re.sub(
+                r"^(?:For|From|At|To|Dear|Hi|Hello|With|Regarding|About)\s+",
+                "",
+                org_phrase.group(1),
+                flags=re.IGNORECASE,
+            ).strip()
     if not organization_name and email:
         domain = email.split("@")[1].split(".")[0]
         if domain.lower() not in {"gmail", "yahoo", "outlook", "hotmail", "icloud"}:
             organization_name = f"{domain.replace('-', ' ').title()} Healthcare"
     if not organization_name:
-        organization_name = "Karnataka Specialty Care Partner"
+        organization_name = "Sahyadri Specialty Hospital"
+        used_default_org = True
 
     if not email:
-        slug = re.sub(r"[^a-z0-9]+", "", organization_name.lower())[:18] or "partner"
+        slug = re.sub(r"[^a-z0-9]+", "", organization_name.lower())[:24] or "partner"
         name_slug = re.sub(r"[^a-z0-9]+", ".", contact_person.lower()).strip(".") or "contact"
         email = f"{name_slug}@{slug}.in"
 
@@ -814,26 +889,15 @@ def _local_parse_lead(
         )
     )
 
-    # 9. Duplicate check against existing leads
-    norm_org = _normalize_text(organization_name)
-    norm_contact = _normalize_text(contact_person)
-    is_duplicate = False
-    duplicate_note = ""
-    for existing in leads:
-        ex_org = _normalize_text(existing["organization_name"])
-        ex_contact = _normalize_text(existing["contact_person"])
-        ex_email = existing["email"].strip().lower()
-        if (
-            (norm_org and (norm_org == ex_org or (len(norm_org) > 6 and (norm_org in ex_org or ex_org in norm_org))))
-            or (email and email.lower() == ex_email)
-            or (norm_contact and norm_contact == ex_contact and norm_org == ex_org)
-        ):
-            is_duplicate = True
-            duplicate_note = (
-                f"Matches existing CRM lead {existing['id']} "
-                f"({existing['organization_name']} – {existing['contact_person']})."
-            )
-            break
+    # 9. Duplicate check against existing leads using ai_scoring
+    if used_default_org:
+        is_duplicate = False
+        duplicate_note = ""
+    else:
+        is_duplicate, dup_reason = check_fuzzy_duplicate(
+            organization_name, contact_person, leads
+        )
+        duplicate_note = dup_reason if is_duplicate else ""
 
     # 10. Explainable qualification score
     org_points_map = {
@@ -867,10 +931,14 @@ def _local_parse_lead(
     )
     status = "Qualified" if qualification_score >= 70 else "New"
 
-    # 11. Intelligent rep assignment
-    matched_rep, match_score, assignment_reason = _select_best_rep(
-        territory, therapeutic_area
+    # 11. Intelligent rep assignment (strictly excludes available == False reps)
+    matched_rep, assignment_info = _compute_best_rep_assignment(
+        therapeutic_area=therapeutic_area,
+        territory=territory,
+        reps_list=reps,
     )
+    match_score = assignment_info["match_score"]
+    assignment_reason = assignment_info["assignment_reason"]
 
     # 12. Insights & outreach assets
     ai_summary = (
@@ -909,39 +977,42 @@ def _local_parse_lead(
         f"for the estimated INR {estimated_value_lakhs}L opportunity."
     )
 
-    return LeadRecord(
-        id=next_id,
-        organization_name=organization_name,
-        contact_person=contact_person,
-        role=role,
-        email=email,
-        phone=phone,
-        organization_type=organization_type,
-        territory=territory,
-        therapeutic_area=therapeutic_area,
-        product_interest=product_interest,
-        channel=channel,
-        estimated_value_lakhs=estimated_value_lakhs,
-        consent_verified=consent_verified,
-        is_duplicate=is_duplicate,
-        duplicate_note=duplicate_note,
-        qualification_score=qualification_score,
-        priority=priority,
-        score_breakdown=score_breakdown,
-        assigned_rep=AssignedRepInfo(
-            rep_id=matched_rep["rep_id"],
-            rep_name=matched_rep["rep_name"],
-            match_score=match_score,
-            assignment_reason=assignment_reason,
+    return (
+        LeadRecord(
+            id=next_id,
+            organization_name=organization_name,
+            contact_person=contact_person,
+            role=role,
+            email=email,
+            phone=phone,
+            organization_type=organization_type,
+            territory=territory,
+            therapeutic_area=therapeutic_area,
+            product_interest=product_interest,
+            channel=channel,
+            estimated_value_lakhs=estimated_value_lakhs,
+            consent_verified=consent_verified,
+            is_duplicate=is_duplicate,
+            duplicate_note=duplicate_note,
+            qualification_score=qualification_score,
+            priority=priority,
+            score_breakdown=score_breakdown,
+            assigned_rep=AssignedRepInfo(
+                rep_id=matched_rep["rep_id"],
+                rep_name=matched_rep["rep_name"],
+                match_score=match_score,
+                assignment_reason=assignment_reason,
+            ),
+            status=status,
+            days_inactive=0,
+            is_stalled=False,
+            ai_summary=ai_summary,
+            next_best_action=next_best_action,
+            recommended_channel=recommended_channel,
+            meeting_prep_brief=meeting_prep_brief,
+            email_draft=email_draft,
         ),
-        status=status,
-        days_inactive=0,
-        is_stalled=False,
-        ai_summary=ai_summary,
-        next_best_action=next_best_action,
-        recommended_channel=recommended_channel,
-        meeting_prep_brief=meeting_prep_brief,
-        email_draft=email_draft,
+        used_default_org,
     )
 
 
@@ -1019,6 +1090,8 @@ def get_dashboard():
 async def process_lead(
     file: Optional[UploadFile] = File(None),
     raw_text: Optional[str] = Form(None),
+    text: Optional[str] = Form(None),
+    inquiry: Optional[str] = Form(None),
     channel: str = Form("Website Inquiry"),
 ):
     file_bytes = b""
@@ -1027,13 +1100,20 @@ async def process_lead(
         file_bytes = await file.read()
         mime_type = file.content_type or "image/jpeg"
 
-    if not file_bytes and (not raw_text or not raw_text.strip()):
+    combined_text = (raw_text or text or inquiry or "").strip()
+
+    if not file_bytes and not combined_text:
         raise HTTPException(
             status_code=400,
-            detail="Either a non-empty file or raw_text must be provided.",
+            detail="Either a non-empty file or raw_text/text/inquiry must be provided.",
         )
 
     existing_orgs = [lead["organization_name"] for lead in leads]
+    eligible_reps = [
+        r
+        for r in reps
+        if r.get("available", True) and r.get("active_leads", 0) < r.get("max_capacity", 10)
+    ]
     next_id = f"LD-{1001 + len(leads)}"
 
     prompt = f"""
@@ -1043,15 +1123,15 @@ Analyze the provided lead input (text and/or attached document/image) and produc
 
 Input Metadata:
 - Channel: {channel}
-- Raw Text: {raw_text or "(None provided; extract all details from the attached file/image)"}
+- Raw Text: {combined_text or "(None provided; extract all details from the attached file/image)"}
 - Existing Organizations in CRM: {json.dumps(existing_orgs)}
-- Available Sales Representatives: {json.dumps(reps)}
+- Available Sales Representatives (STRICTLY assign ONLY from this list; reps with available=False are on leave): {json.dumps(eligible_reps)}
 
 Instructions:
 (a) Extract `organization_name`, `contact_person`, `role`, `email`, `phone`, `organization_type` (one of: "Hospital", "Diagnostic Lab", "Clinic", "Distributor", "Research Institute"), `territory` (prefer Karnataka cities such as Bengaluru, Shivamogga, Mysuru, Mangaluru, Hubballi if applicable), `therapeutic_area` (one of: "Oncology", "Cardiology", "Diagnostics", "Vaccines", "General"), `product_interest`, and `estimated_value_lakhs` (realistic float in INR Lakhs). Use `"{channel}"` for `channel`.
 (b) Check if `organization_name` matches or closely duplicates any organization in `Existing Organizations in CRM`. If so, set `is_duplicate=True` and clearly explain the existing CRM match in `duplicate_note`; otherwise set `is_duplicate=False` and `duplicate_note=""`.
 (c) Score the lead (`qualification_score`: integer 0–100) and provide 3–4 explainable factors in `score_breakdown` (`{{"factor": str, "points": int}}`) whose `points` sum EXACTLY to `qualification_score`. Set `priority` ("High" if >=75, "Medium" if 50–74, "Low" if <50).
-(d) Assign the single best available rep from `Available Sales Representatives` (`available == True` and `active_leads < max_capacity`) matching `territory`, `therapeutic_area`/`specialty`, and lowest `active_leads`. Populate `assigned_rep` with `rep_id`, `rep_name`, `match_score` (0–100), and a concise `assignment_reason` explaining why that rep was chosen.
+(d) Assign the single best available rep from `Available Sales Representatives` (`available == True` and `active_leads < max_capacity`; NEVER assign a rep who is on leave / `available == False`) matching `territory`, `therapeutic_area`/`specialty`, and lowest `active_leads`. Populate `assigned_rep` with `rep_id`, `rep_name`, `match_score` (0–100), and a concise `assignment_reason` explaining why that rep was chosen.
 (e) Set `consent_verified` based on the input (default `True` unless regulatory/marketing consent is explicitly denied, opted-out, or noted as missing). If `consent_verified` is `False`, note the compliance block in `next_best_action` and `email_draft`. Generate `ai_summary`, `next_best_action`, `recommended_channel`, `meeting_prep_brief`, and a professional pharma B2B `email_draft`.
 (f) Use `"{next_id}"` for `id`. Set `days_inactive=0`, `is_stalled=False`, and `status` to `"Qualified"` if `qualification_score >= 70` else `"New"`.
 """.strip()
@@ -1061,6 +1141,8 @@ Instructions:
         contents.append(types.Part.from_bytes(data=file_bytes, mime_type=mime_type))
     contents.append(prompt)
 
+    used_default_org = False
+    used_local_fallback = False
     try:
         response = _generate_with_fallback(
             contents=contents,
@@ -1077,26 +1159,65 @@ Instructions:
             raise ValueError("Gemini returned an empty response.")
     except GeminiUnavailableError as exc:
         print(f"[Fallback Parser] Using local parser for {next_id}: {exc}")
-        lead_record = _local_parse_lead(raw_text=raw_text, channel=channel, next_id=next_id)
+        lead_record, used_default_org = _local_parse_lead(
+            combined_text=combined_text, channel=channel, next_id=next_id
+        )
+        used_local_fallback = True
     except Exception as e:
         traceback.print_exc()
         print(f"[Fallback Parser] Falling back to local parser after error: {e}")
-        lead_record = _local_parse_lead(raw_text=raw_text, channel=channel, next_id=next_id)
+        lead_record, used_default_org = _local_parse_lead(
+            combined_text=combined_text, channel=channel, next_id=next_id
+        )
+        used_local_fallback = True
 
     lead_data = lead_record.model_dump()
     lead_data["id"] = next_id
     lead_data["channel"] = channel or lead_data["channel"]
 
-    leads.insert(0, lead_data)
+    if not used_default_org and not lead_data["is_duplicate"]:
+        is_dup, dup_reason = check_fuzzy_duplicate(
+            lead_data["organization_name"], lead_data["contact_person"], leads
+        )
+        if is_dup:
+            lead_data["is_duplicate"] = True
+            lead_data["duplicate_note"] = dup_reason
 
-    if not lead_data["is_duplicate"]:
-        matched_rep_id = lead_data["assigned_rep"]["rep_id"]
+    lead_data = validate_and_calibrate_score(lead_data)
+    if lead_data["status"] in ("New", "Qualified"):
+        lead_data["status"] = (
+            "Qualified" if lead_data["qualification_score"] >= 70 else "New"
+        )
+
+    # Strictly enforce available == True for assigned rep
+    eligible_rep_ids = {
+        r["rep_id"]
+        for r in reps
+        if r.get("available", True) and r.get("active_leads", 0) < r.get("max_capacity", 10)
+    }
+    available_rep_ids = {r["rep_id"] for r in reps if r.get("available", True)}
+    valid_ids = eligible_rep_ids if eligible_rep_ids else available_rep_ids
+    assigned_rep_id = lead_data["assigned_rep"].get("rep_id")
+
+    if used_local_fallback or assigned_rep_id not in valid_ids:
+        if not lead_data["is_duplicate"]:
+            lead_data["assigned_rep"] = assign_best_available_rep(
+                LeadRecord(**lead_data), reps
+            )
+        else:
+            _, assignment = _compute_best_rep_assignment(
+                therapeutic_area=lead_data["therapeutic_area"],
+                territory=lead_data["territory"],
+                reps_list=reps,
+            )
+            lead_data["assigned_rep"] = assignment
+    elif not lead_data["is_duplicate"]:
         for rep in reps:
-            if rep["rep_id"] == matched_rep_id:
-                rep["active_leads"] += 1
-                if rep["active_leads"] >= rep["max_capacity"]:
-                    rep["available"] = False
+            if rep["rep_id"] == assigned_rep_id:
+                rep["active_leads"] = int(rep.get("active_leads", 0)) + 1
                 break
+
+    leads.insert(0, lead_data)
 
     return LeadRecord(**lead_data)
 
@@ -1145,15 +1266,158 @@ def mock_process_lead():
     )
 
     lead_data = mock_lead.model_dump()
-    leads.append(lead_data)
-    for rep in reps:
-        if rep["rep_id"] == mock_lead.assigned_rep.rep_id:
-            rep["active_leads"] += 1
-            if rep["active_leads"] >= rep["max_capacity"]:
-                rep["available"] = False
-            break
+    eligible_rep_ids = {
+        r["rep_id"]
+        for r in reps
+        if r.get("available", True) and r.get("active_leads", 0) < r.get("max_capacity", 10)
+    }
+    if lead_data["assigned_rep"]["rep_id"] in eligible_rep_ids:
+        for rep in reps:
+            if rep["rep_id"] == lead_data["assigned_rep"]["rep_id"]:
+                rep["active_leads"] = int(rep.get("active_leads", 0)) + 1
+                break
+    else:
+        lead_data["assigned_rep"] = assign_best_available_rep(
+            LeadRecord(**lead_data), reps
+        )
 
-    return mock_lead
+    leads.insert(0, lead_data)
+    return LeadRecord(**lead_data)
+
+
+def _reassign_leads_for_leave(
+    leaving_rep_map: dict[str, str],
+    include_unassigned_high: bool = False,
+) -> list[dict]:
+    available_rep_ids = {r["rep_id"] for r in reps if r.get("available", True)}
+    affected_leads: list[dict] = []
+
+    for lead in leads:
+        if lead.get("status") == "Closed Won":
+            continue
+        assigned = lead.get("assigned_rep") or {}
+        assigned_id = assigned.get("rep_id")
+        if assigned_id in leaving_rep_map:
+            affected_leads.append(lead)
+        elif include_unassigned_high and lead.get("priority") == "High":
+            if not assigned_id or assigned_id not in available_rep_ids:
+                affected_leads.append(lead)
+
+    priority_rank = {"High": 0, "Medium": 1, "Low": 2}
+    affected_leads.sort(
+        key=lambda item: (
+            priority_rank.get(item.get("priority", "Low"), 2),
+            -int(item.get("qualification_score", 0)),
+        )
+    )
+
+    reassignments: list[dict] = []
+    for lead in affected_leads:
+        assigned = lead.get("assigned_rep") or {}
+        prev_id = assigned.get("rep_id", "")
+        prev_name = (
+            leaving_rep_map.get(prev_id)
+            or assigned.get("rep_name")
+            or "Unassigned"
+        )
+        new_assignment = assign_best_available_rep(
+            LeadRecord(**lead),
+            reps,
+            previous_rep_name=prev_name,
+        )
+        lead["assigned_rep"] = new_assignment
+        reassignments.append(
+            {
+                "lead_id": lead["id"],
+                "organization_name": lead["organization_name"],
+                "priority": lead["priority"],
+                "from_rep": prev_name,
+                "to_rep": new_assignment["rep_name"],
+                "reason": new_assignment["assignment_reason"],
+            }
+        )
+
+    return reassignments
+
+
+@app.post("/reps/{rep_id}/toggle-leave")
+def toggle_rep_leave(rep_id: str):
+    target_rep = next((r for r in reps if r["rep_id"] == rep_id), None)
+    if target_rep is None:
+        raise HTTPException(status_code=404, detail=f"Rep '{rep_id}' not found.")
+
+    target_rep["available"] = not bool(target_rep.get("available", True))
+    reassignments: list[dict] = []
+
+    if not target_rep["available"]:
+        if not any(r.get("available", True) for r in reps):
+            target_rep["available"] = True
+            raise HTTPException(
+                status_code=409,
+                detail="Cannot put the last available representative on leave.",
+            )
+        target_rep["leave_reason"] = "Emergency / Medical Leave"
+        target_rep["active_leads"] = 0
+        reassignments = _reassign_leads_for_leave(
+            leaving_rep_map={target_rep["rep_id"]: target_rep["rep_name"]},
+            include_unassigned_high=False,
+        )
+    else:
+        target_rep["leave_reason"] = ""
+
+    dashboard = get_dashboard()
+    return {
+        "status": "ok",
+        "rep": target_rep,
+        "reassignments": reassignments,
+        "kpis": dashboard["kpis"],
+        "reps": reps,
+        "leads": leads,
+    }
+
+
+@app.post("/simulate-two-reps-leave")
+def simulate_two_reps_leave():
+    available_reps = [r for r in reps if r.get("available", True)]
+    if len(available_reps) < 3:
+        raise HTTPException(
+            status_code=409,
+            detail="At least 3 available reps are required to simulate 2 reps going on leave while maintaining coverage.",
+        )
+
+    high_priority_rep_ids = {
+        (lead.get("assigned_rep") or {}).get("rep_id")
+        for lead in leads
+        if lead.get("priority") == "High" and lead.get("status") != "Closed Won"
+    }
+    reps_with_high = [
+        r for r in available_reps if r["rep_id"] in high_priority_rep_ids
+    ]
+    other_active = [
+        r for r in available_reps if r["rep_id"] not in high_priority_rep_ids
+    ]
+    selected_reps = (reps_with_high + other_active)[:2]
+
+    leaving_rep_map: dict[str, str] = {}
+    for rep in selected_reps:
+        rep["available"] = False
+        rep["leave_reason"] = "Emergency / Medical Leave"
+        rep["active_leads"] = 0
+        leaving_rep_map[rep["rep_id"]] = rep["rep_name"]
+
+    reassignments = _reassign_leads_for_leave(
+        leaving_rep_map=leaving_rep_map,
+        include_unassigned_high=True,
+    )
+    dashboard = get_dashboard()
+    return {
+        "status": "ok",
+        "reps_on_leave": selected_reps,
+        "reassignments": reassignments,
+        "kpis": dashboard["kpis"],
+        "reps": reps,
+        "leads": leads,
+    }
 
 
 @app.post("/ask-copilot")
